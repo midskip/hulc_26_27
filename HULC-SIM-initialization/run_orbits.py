@@ -18,6 +18,47 @@ def load_orbits(orbits_path: Path) -> list[dict]:
 
     return orbits
 
+def prepare_rigid_body(orbit: dict, name: str, base_dirs: list[Path], data_dir: Path) -> dict:
+    rb_cfg = orbit.get("rigid_body")
+    if not rb_cfg:
+        return orbit
+
+    from rigid_body import build_body, save_body
+
+    if "stl" not in rb_cfg or "density_kg_m3" not in rb_cfg:
+        raise ValueError(f"{name}: rigid_body needs both 'stl' and 'density_kg_m3'")
+
+    stl = Path(rb_cfg["stl"])
+    candidates = [stl] if stl.is_absolute() else [d / stl for d in base_dirs]
+    stl_path = next((c for c in candidates if c.exists()), None)
+    if stl_path is None:
+        raise FileNotFoundError(f"{name}: STL file not found: {rb_cfg['stl']}")
+
+    voxel = float(rb_cfg.get("voxel_m", 0.1))
+    body = build_body(
+        stl_path,
+        float(rb_cfg.get("stl_scale", 1.0)),
+        float(rb_cfg["density_kg_m3"]),
+        voxel,
+    )
+
+    body_path = data_dir / "rigid" / f"{name}_body.mat"
+    save_body(body_path, body)
+
+    print(
+        f"    rigid body: {body['n_voxels']} voxels of {voxel} m, "
+        f"mass {body['mass_kg']:.4g} kg -> {body_path}"
+    )
+    if "mass_kg" in orbit:
+        print("    note: mass_kg is ignored for rigid_body satellites (mass comes from density)")
+
+    updated = dict(orbit)
+    updated["rigid_body"] = dict(rb_cfg)
+    updated["rigid_body"]["body_file"] = body_path.resolve().as_posix()
+    updated["rigid_body"]["stl_file"] = stl_path.resolve().as_posix()
+    return updated
+
+
 def run_one_orbit(
     matlab_exe: str,
     sims_dir: Path,
@@ -103,6 +144,13 @@ def main():
             continue
 
         print(f"[{i+1}/{len(orbits)}] {name}: running...")
+        try:
+            orbit = prepare_rigid_body(orbit, name, [args.orbits.resolve().parent, Path.cwd()], data_dir)
+        except Exception as e:
+            print(f"    -> FAILED preparing rigid body: {e}")
+            failures.append(name)
+            continue
+
         ok = run_one_orbit(args.matlab, sims_dir, orbit, i, out_path)
 
         if ok:

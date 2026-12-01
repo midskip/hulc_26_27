@@ -9,6 +9,7 @@ fps = 60;
 numFrames = simDuration * fps;
 nRing = 90;
 rowsPerCol = 7;
+rootDir = fullfile(fileparts(mfilename('fullpath')), '..', '..');
 
 if ~exist('dataFiles', 'var')
     dataDir = fullfile(fileparts(mfilename('fullpath')), '..', '..', 'data');
@@ -16,7 +17,7 @@ if ~exist('dataFiles', 'var')
     dataFiles = fullfile({listing.folder}, {listing.name});
 end
 
-sats = struct('name', {}, 'tout', {}, 'pos', {}, 'vel', {}, 'thrust', {}, 'hasSail', {}, 'att', {}, 'soi', {});
+sats = struct('name', {}, 'tout', {}, 'pos', {}, 'vel', {}, 'thrust', {}, 'hasSail', {}, 'att', {}, 'soi', {}, 'rigid', {}, 'q', {}, 'nut', {});
 nSat = 0;
 for f = 1:numel(dataFiles)
     S = load(dataFiles{f});
@@ -43,6 +44,14 @@ for f = 1:numel(dataFiles)
     sats(nSat).hasSail = logical(getp(p, 'has_sail', false));
     sats(nSat).att = prepareAttitude(p, sats(nSat).tout, sats(nSat).pos, sats(nSat).vel);
     sats(nSat).soi = max(getp(p, 'soi_radius_km', 300), 0);
+    sats(nSat).rigid = [];
+    sats(nSat).q = [];
+    sats(nSat).nut = [];
+    if isfield(p, 'rigid_body') && isfield(S, 'q_b2icrf') && isfield(S, 'rigid_info')
+        sats(nSat).rigid = loadRigidModel(p.rigid_body, S.rigid_info, rootDir);
+        sats(nSat).q = S.q_b2icrf;
+        sats(nSat).nut = S.nutation_deg(:);
+    end
 end
 
 if nSat == 0
@@ -55,10 +64,17 @@ T = linspace(0, tEnd, numFrames)';
 posI = cell(nSat, 1);
 velI = cell(nSat, 1);
 thrI = cell(nSat, 1);
+qI = cell(nSat, 1);
+nutI = cell(nSat, 1);
 for s = 1:nSat
     posI{s} = interp1(sats(s).tout, sats(s).pos, T, 'pchip');
     velI{s} = interp1(sats(s).tout, sats(s).vel, T, 'pchip');
     thrI{s} = interp1(sats(s).tout, sats(s).thrust, T, 'linear');
+    if ~isempty(sats(s).rigid)
+        qq = interp1(sats(s).tout, sats(s).q, T, 'pchip');
+        qI{s} = qq ./ vecnorm(qq, 2, 2);
+        nutI{s} = interp1(sats(s).tout, sats(s).nut, T, 'linear');
+    end
 end
 
 maxR = max(arrayfun(@(q) max(vecnorm(q.pos, 2, 2)), sats));
@@ -141,18 +157,26 @@ for s = 1:nSat
     sph(s) = surf(ax, ux, uy, uz, 'FaceColor', col, 'FaceAlpha', 0.05, ...
         'EdgeColor', col, 'EdgeAlpha', 0.12, 'FaceLighting', 'none');
 
+    isRigidS = ~isempty(sats(s).rigid);
+
     tf(s) = hgtransform('Parent', ax);
-    patch('Parent', tf(s), 'Vertices', busV, 'Faces', busF, ...
-        'FaceColor', 0.2 + 0.8 * col, 'EdgeColor', 'none', 'FaceLighting', 'flat');
-    if ~sats(s).hasSail
-        patch('Parent', tf(s), 'Vertices', faceV, 'Faces', 1:4, ...
-            'FaceColor', [1 1 1], 'EdgeColor', 'none', 'FaceLighting', 'none');
+    if isRigidS
+        patch('Parent', tf(s), 'Vertices', sats(s).rigid.V, 'Faces', sats(s).rigid.F, ...
+            'FaceColor', 0.2 + 0.8 * col, 'EdgeColor', 'none', 'FaceLighting', 'flat');
+    else
+        patch('Parent', tf(s), 'Vertices', busV, 'Faces', busF, ...
+            'FaceColor', 0.2 + 0.8 * col, 'EdgeColor', 'none', 'FaceLighting', 'flat');
+        if ~sats(s).hasSail
+            patch('Parent', tf(s), 'Vertices', faceV, 'Faces', 1:4, ...
+                'FaceColor', [1 1 1], 'EdgeColor', 'none', 'FaceLighting', 'none');
+        else
+            patch('Parent', tf(s), 'Vertices', sailV, 'Faces', sailF, ...
+                'FaceColor', [0.95 0.88 0.6], 'EdgeColor', [1 1 1], 'LineWidth', 0.5, ...
+                'FaceLighting', 'gouraud', 'BackFaceLighting', 'lit', ...
+                'AmbientStrength', 0.5, 'DiffuseStrength', 0.8, 'SpecularStrength', 0.6);
+        end
     end
     if sats(s).hasSail
-        patch('Parent', tf(s), 'Vertices', sailV, 'Faces', sailF, ...
-            'FaceColor', [0.95 0.88 0.6], 'EdgeColor', [1 1 1], 'LineWidth', 0.5, ...
-            'FaceLighting', 'gouraud', 'BackFaceLighting', 'lit', ...
-            'AmbientStrength', 0.5, 'DiffuseStrength', 0.8, 'SpecularStrength', 0.6);
         arrow(s) = quiver3(ax, 0, 0, 0, 0, 0, 0, 0, 'Color', [1 0.35 0.25], ...
             'LineWidth', 1.8, 'MaxHeadSize', 0.8, 'Visible', 'off');
     end
@@ -225,7 +249,14 @@ while ishghandle(fig)
             d = norm(p);
             thrusting = sats(s).hasSail && norm(th) > 0;
 
-            [att, attMode] = attitudeAt(sats(s).att, T(fr), p, v, th);
+            if ~isempty(sats(s).rigid)
+                att = quatToDcm(qI{s}(fr, :)');
+                attMode = 'RIGID';
+                nutStr = sprintf('  NUT %5.2f deg', nutI{s}(fr));
+            else
+                [att, attMode] = attitudeAt(sats(s).att, T(fr), p, v, th);
+                nutStr = '';
+            end
 
             M = eye(4);
             M(1:3, 1:3) = att;
@@ -265,8 +296,8 @@ while ishghandle(fig)
                 tag = 'BARE';
             end
 
-            set(info(s), 'String', sprintf('%s  [%s]\nALT %7.1f km  VEL %7.1f m/s\nSOI %5.0f km  FOOTPRINT RADIUS %6.1f km', ...
-                sats(s).name, [tag ' | ' attMode], d - R_moon, norm(v) * 1e3, soi(s), R_moon * gam));
+            set(info(s), 'String', sprintf('%s  [%s]\nALT %7.1f km  VEL %7.1f m/s%s\nSOI %5.0f km  FOOTPRINT RADIUS %6.1f km', ...
+                sats(s).name, [tag ' | ' attMode], d - R_moon, norm(v) * 1e3, nutStr, soi(s), R_moon * gam));
         end
 
         set(timeInfo, 'String', sprintf('T+ %7.1f s', T(fr)));
@@ -293,6 +324,17 @@ if isstruct(p) && isfield(p, name) && ~isempty(p.(name))
 else
     v = default;
 end
+end
+
+function m = loadRigidModel(rb, info, rootDir)
+file = getp(rb, 'stl_file', '');
+if isempty(file) || ~isfile(file)
+    file = fullfile(rootDir, getp(rb, 'stl', ''));
+end
+tr = stlread(file);
+P = tr.Points * getp(rb, 'stl_scale', 1);
+m.V = (P - info.cm_stl_m(:)') * (getp(rb, 'display_size_km', 80) / info.extent_m);
+m.F = tr.ConnectivityList;
 end
 
 function togglePlay(fig, playBtn, numFrames)

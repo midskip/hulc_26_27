@@ -90,7 +90,7 @@ for i = 1:numel(segs)
             error('prepareAttitude:badSpin', 'spin needs a non-zero axis and rate_deg_s');
         end
         axisVec = s.axis(:) / norm(s.axis);
-        rate = deg2rad(s.rate_deg_s);
+        rate = s.rate_deg_s * pi / 180;
     end
 
     r0 = pos(1, :)' / norm(pos(1, :));

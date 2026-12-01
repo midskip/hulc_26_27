@@ -116,6 +116,26 @@
         "direction": [1, 0, 0]
       },
       "soi_radius_km": 600
+    },
+    {
+      "name": "lunar_cubesat_rigid",
+      "semi_major_axis_m": 1837400,
+      "eccentricity": 0.0002,
+      "inclination_deg": 60,
+      "raan_deg": 120,
+      "arg_periapsis_deg": 0,
+      "true_anomaly_deg": 45,
+      "duration_hours": 2.2,
+      "has_sail": false,
+      "rigid_body": {
+        "stl": "models/example_cubesat_3U.stl",
+        "stl_scale": 1,
+        "density_kg_m3": 1300,
+        "voxel_m": 0.02,
+        "initial_omega_deg_s": [0.2, 0, 5],
+        "display_size_km": 80
+      },
+      "soi_radius_km": 350
     }
   ]
 }
